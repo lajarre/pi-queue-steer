@@ -6,12 +6,18 @@ import {
 	type SlashCommandInfo,
 } from "@earendil-works/pi-coding-agent";
 
-// getCommands() omits built-ins, which still take precedence over skill aliases.
+// getCommands() omits built-ins, which still take precedence over skill aliases
+// and conflicting extension registrations. Pi does not export this registry from
+// its public package entry point, so keep the TUI-reserved invocation names here.
 const PI_BUILTIN_COMMANDS = new Set([
-	"settings", "model", "scoped-models", "export", "import", "share", "copy", "name", "session",
-	"changelog", "hotkeys", "fork", "clone", "tree", "trust", "login", "logout", "new", "compact",
-	"resume", "reload", "quit", "debug", "arminsayshi", "dementedelves",
+	"settings", "model", "tree", "thinking", "scoped-models", "export", "import", "share", "bug",
+	"copy", "name", "session", "changelog", "hotkeys", "fork", "clone", "trust", "login", "logout",
+	"new", "compact", "resume", "reload", "quit", "debug", "arminsayshi", "dementedelves",
 ]);
+
+export function isPiBuiltinCommand(name: string): boolean {
+	return PI_BUILTIN_COMMANDS.has(name);
+}
 
 /** Pi first exposed public extension-command dispatch through sendUserMessage in 1.5.0. */
 export function supportsExtensionCommandDispatch(version: string): boolean {
@@ -93,7 +99,7 @@ export function queuesDuringCompaction(
 	if (behavior === "followUp") return !extensionCommand;
 	if (normalized.startsWith("!")) return false;
 	if (!name) return true;
-	if (PI_BUILTIN_COMMANDS.has(name)) return false;
+	if (isPiBuiltinCommand(name)) return false;
 	return !extensionCommand;
 }
 
@@ -104,7 +110,7 @@ export function expandQueuedInput(
 ): string {
 	const invocation = text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
 	const name = invocation?.[1];
-	if (!name || PI_BUILTIN_COMMANDS.has(name)) return text;
+	if (!name || isPiBuiltinCommand(name)) return text;
 
 	const command = commands.find((candidate) => candidate.name === name)
 		?? commands.find((candidate) => candidate.source === "skill" && candidate.name === `skill:${name}`);

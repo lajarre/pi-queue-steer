@@ -455,7 +455,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		// no-turn handler releases the next row on the following timer tick.
 		blockingActivity = "extension-command";
 		try {
-			pi.sendUserMessage(next.text, { expandPromptTemplates: true });
+			pi.sendUserMessage(next.text.trim(), { expandPromptTemplates: true });
 		} catch (error) {
 			blockingActivity = undefined;
 			queue.prepend(next);

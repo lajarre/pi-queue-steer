@@ -557,6 +557,24 @@ test("real editor follow-up action queues a busy extension command before Pi inp
 	]);
 });
 
+test("dispatches an edited extension command with the same normalized invocation it classified", async () => {
+	const harness = createHarness({ commands: [registeredExtensionCommand("retro")] });
+	await harness.emit("session_start");
+	await enqueue(harness, "followUp", "draft command");
+
+	harness.editor.handleInput("alt-up");
+	harness.editor.setText("  /retro  keep   internal  spacing  ");
+	harness.editor.handleInput("enter");
+	harness.setIdle(true);
+	await harness.emit("agent_settled");
+	await waitFor(() => harness.sent.length === 1);
+
+	assert.deepEqual(harness.sent[0], {
+		content: "/retro  keep   internal  spacing",
+		options: { expandPromptTemplates: true },
+	});
+});
+
 test("busy Enter queues an extension command as steering while idle Enter stays native", async () => {
 	const busy = createHarness({ commands: [registeredExtensionCommand("retro")] });
 	await busy.emit("session_start");

@@ -46,6 +46,25 @@ test("recognizes only extension commands in the current Pi registry", () => {
 	assert.equal(parseQueuedCommand("/retro", []), undefined);
 });
 
+test("never lets extension registrations shadow Pi 1.5 TUI built-ins", () => {
+	const builtinNames = [
+		"settings", "model", "tree", "thinking", "scoped-models", "export", "import", "share", "bug",
+		"copy", "name", "session", "changelog", "hotkeys", "fork", "clone", "trust", "login", "logout",
+		"new", "compact", "resume", "reload", "quit",
+	];
+	const commands = builtinNames.map(extensionCommand);
+
+	for (const name of builtinNames) {
+		const parsed = parseQueuedCommand(`/${name} example`, commands);
+		if (name === "compact") {
+			assert.deepEqual(parsed, { kind: "compact", instructions: "example" });
+		} else {
+			assert.equal(parsed, undefined, `/${name} must remain reserved to the TUI`);
+		}
+	}
+	assert.deepEqual(parseQueuedCommand("/reload", commands), { kind: "reload" });
+});
+
 test("does not treat messages or other commands as command rows", () => {
 	assert.equal(parseQueuedCommand("continue"), undefined);
 	assert.equal(parseQueuedCommand("/compactor settings"), undefined);

@@ -1,4 +1,5 @@
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
+import { isPiBuiltinCommand } from "./queued-input.ts";
 
 export type QueueLane = "steer" | "followUp";
 
@@ -28,6 +29,7 @@ export function parseQueuedCommand(
 	// Match Pi's command parser: arguments begin at the first literal space.
 	const spaceIndex = trimmed.indexOf(" ");
 	const name = spaceIndex === -1 ? trimmed.slice(1) : trimmed.slice(1, spaceIndex);
+	if (isPiBuiltinCommand(name)) return undefined;
 	return commands.some((command) => command.source === "extension" && command.name === name)
 		? { kind: "extension", name }
 		: undefined;
