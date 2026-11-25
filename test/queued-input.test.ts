@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
-import { expandQueuedInput, queuesDuringCompaction } from "../queued-input.ts";
+import {
+	expandQueuedInput,
+	queuesDuringCompaction,
+	supportsExtensionCommandDispatch,
+} from "../queued-input.ts";
 
 function command(name: string, source: SlashCommandInfo["source"], path: string): SlashCommandInfo {
 	return {
@@ -13,6 +17,14 @@ function command(name: string, source: SlashCommandInfo["source"], path: string)
 		sourceInfo: { path, source: "test", scope: "temporary", origin: "top-level" },
 	};
 }
+
+test("requires Pi 1.5.0 for public extension-command dispatch", () => {
+	assert.equal(supportsExtensionCommandDispatch("1.4.9"), false);
+	assert.equal(supportsExtensionCommandDispatch("1.5.0"), true);
+	assert.equal(supportsExtensionCommandDispatch("1.5.0-beta.1"), false);
+	assert.equal(supportsExtensionCommandDispatch("2.0.0"), true);
+	assert.equal(supportsExtensionCommandDispatch("unknown"), false);
+});
 
 test("expands prompt templates with Pi-compatible arguments", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-queue-prompt-"));
@@ -110,10 +122,14 @@ test("classifies only native post-compaction TUI submissions", () => {
 	assert.equal(queuesDuringCompaction("   ", [extension, prompt], "followUp"), false);
 });
 
-test("rejects discovered extension commands", () => {
+test("rejects discovered extension commands unless attachments require literal text", () => {
 	const extension = command("deploy", "extension", "/extension.ts");
 	assert.throws(
 		() => expandQueuedInput("/deploy prod", [extension]),
 		/extension command.*cannot be run from the queue/,
+	);
+	assert.equal(
+		expandQueuedInput("/deploy prod", [extension], { preserveExtensionCommand: true }),
+		"/deploy prod",
 	);
 });

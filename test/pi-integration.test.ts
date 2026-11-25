@@ -16,9 +16,12 @@ import {
 	DefaultResourceLoader,
 	SessionManager,
 	SettingsManager,
+	type ExtensionAPI,
 	type ExtensionFactory,
+	VERSION,
 } from "@earendil-works/pi-coding-agent";
 import queueSteerExtension from "../index.ts";
+import { supportsExtensionCommandDispatch } from "../queued-input.ts";
 
 type CompactionEndEvent = Extract<AgentSessionEvent, { type: "compaction_end" }>;
 type AgentStartEvent = Extract<AgentSessionEvent, { type: "agent_start" }>;
@@ -222,6 +225,63 @@ async function seedSession(harness: IntegrationHarness): Promise<void> {
 	await harness.session.prompt("seed one");
 	await harness.session.prompt("seed two");
 }
+
+test("deployed Pi public sendUserMessage expansion dispatches a registered command", async () => {
+	let extensionApi: ExtensionAPI | undefined;
+	const commandArgs: string[] = [];
+	const commandExtension: ExtensionFactory = (pi) => {
+		extensionApi = pi;
+		pi.registerCommand("queue-probe", {
+			description: "Record queue dispatch arguments",
+			handler: async (args) => {
+				commandArgs.push(args);
+			},
+		});
+	};
+	const harness = await createIntegrationHarness({ extraExtensions: [commandExtension] });
+	try {
+		assert.equal(supportsExtensionCommandDispatch(VERSION), true);
+		extensionApi?.sendUserMessage("/queue-probe alpha beta", { expandPromptTemplates: true });
+		await within((async () => {
+			while (commandArgs.length === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+		})(), () => "expanded sendUserMessage did not dispatch the registered command");
+
+		assert.deepEqual(commandArgs, ["alpha beta"]);
+		assert.deepEqual(userTexts(harness.session), []);
+		assert.equal(harness.faux.state.callCount, 0);
+	} finally {
+		await harness.cleanup();
+	}
+});
+
+test("deployed Pi expanded command can submit an immediate prompt turn", async () => {
+	let extensionApi: ExtensionAPI | undefined;
+	const commandArgs: string[] = [];
+	const commandExtension: ExtensionFactory = (pi) => {
+		extensionApi = pi;
+		pi.registerCommand("queue-ask", {
+			description: "Submit a prompt from a command",
+			handler: async (args) => {
+				commandArgs.push(args);
+				pi.sendUserMessage(`command prompt: ${args}`);
+			},
+		});
+	};
+	const harness = await createIntegrationHarness({ extraExtensions: [commandExtension] });
+	try {
+		harness.faux.setResponses([fauxAssistantMessage("command-started response")]);
+		const run = nextAgentRunForUser(harness.session, "command prompt: preserve order");
+		extensionApi?.sendUserMessage("/queue-ask preserve order", { expandPromptTemplates: true });
+		await within(run, () => "expanded command did not start its prompt turn");
+
+		assert.deepEqual(commandArgs, ["preserve order"]);
+		assert.deepEqual(userTexts(harness.session), ["command prompt: preserve order"]);
+		assert.equal(harness.session.getLastAssistantText(), "command-started response");
+		assert.equal(harness.faux.state.callCount, 1);
+	} finally {
+		await harness.cleanup();
+	}
+});
 
 test("real AgentSession runs a queued manual compaction before the following row", async () => {
 	const harness = await createIntegrationHarness();

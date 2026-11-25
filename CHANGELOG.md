@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- Queue registered Pi extension commands from the current session registry and dispatch them in FIFO order through Pi 1.5.0's public command-expansion path.
+- Preserve busy steering/follow-up intent before Pi's command-first input handling, including no-turn, immediate-turn, adjacent-command and attachment safeguards.
+
 ## 0.2.2 - 2026-10-01
 
 ### Fixed

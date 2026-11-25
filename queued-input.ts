@@ -13,6 +13,20 @@ const PI_BUILTIN_COMMANDS = new Set([
 	"resume", "reload", "quit", "debug", "arminsayshi", "dementedelves",
 ]);
 
+/** Pi first exposed public extension-command dispatch through sendUserMessage in 1.5.0. */
+export function supportsExtensionCommandDispatch(version: string): boolean {
+	const match = /^(\d+)\.(\d+)\.(\d+)(.*)$/.exec(version);
+	if (!match) return false;
+	const current = match.slice(1, 4).map((part) => Number.parseInt(part, 10));
+	const minimum = [1, 5, 0];
+	for (let index = 0; index < minimum.length; index += 1) {
+		const part = current[index] ?? 0;
+		const required = minimum[index] ?? 0;
+		if (part !== required) return part > required;
+	}
+	return !(match[4] ?? "").startsWith("-");
+}
+
 // Pi does not export its prompt argument parser or substitution helper.
 function parseCommandArgs(argsString: string): string[] {
 	const args: string[] = [];
@@ -83,7 +97,11 @@ export function queuesDuringCompaction(
 	return !extensionCommand;
 }
 
-export function expandQueuedInput(text: string, commands: readonly SlashCommandInfo[]): string {
+export function expandQueuedInput(
+	text: string,
+	commands: readonly SlashCommandInfo[],
+	options: { preserveExtensionCommand?: boolean } = {},
+): string {
 	const invocation = text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
 	const name = invocation?.[1];
 	if (!name || PI_BUILTIN_COMMANDS.has(name)) return text;
@@ -92,6 +110,7 @@ export function expandQueuedInput(text: string, commands: readonly SlashCommandI
 		?? commands.find((candidate) => candidate.source === "skill" && candidate.name === `skill:${name}`);
 	if (!command) return text;
 	if (command.source === "extension") {
+		if (options.preserveExtensionCommand) return text;
 		throw new Error(`/${name} is an extension command and cannot be run from the queue`);
 	}
 

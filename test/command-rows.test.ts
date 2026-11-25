@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import { DeliveryQueue, parseQueuedCommand, type QueuedMessage } from "../queue-state.ts";
+
+function extensionCommand(name: string): SlashCommandInfo {
+	return {
+		name,
+		source: "extension",
+		sourceInfo: { path: "/extension.ts", source: "test", scope: "temporary", origin: "top-level" },
+	};
+}
 
 test("parses /compact with and without instructions", () => {
 	assert.deepEqual(parseQueuedCommand("/compact"), { kind: "compact" });
@@ -16,6 +25,25 @@ test("parses /reload exactly", () => {
 	assert.deepEqual(parseQueuedCommand("/reload"), { kind: "reload" });
 	assert.deepEqual(parseQueuedCommand(" /reload "), { kind: "reload" });
 	assert.equal(parseQueuedCommand("/reload now"), undefined);
+});
+
+test("recognizes only extension commands in the current Pi registry", () => {
+	const commands: SlashCommandInfo[] = [
+		extensionCommand("retro"),
+		{ ...extensionCommand("review"), source: "prompt" },
+	];
+	assert.deepEqual(parseQueuedCommand("/retro focus on testing", commands), {
+		kind: "extension",
+		name: "retro",
+	});
+	assert.deepEqual(parseQueuedCommand("  /retro  keep arguments  ", commands), {
+		kind: "extension",
+		name: "retro",
+	});
+	assert.equal(parseQueuedCommand("/retro\tfocus", commands), undefined);
+	assert.equal(parseQueuedCommand("/review now", commands), undefined);
+	assert.equal(parseQueuedCommand("/unknown", commands), undefined);
+	assert.equal(parseQueuedCommand("/retro", []), undefined);
 });
 
 test("does not treat messages or other commands as command rows", () => {

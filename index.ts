@@ -4,14 +4,20 @@ import {
 	CustomEditor,
 	keyText,
 	SettingsManager,
+	VERSION,
 	type ExtensionAPI,
 	type ExtensionContext,
+	type SlashCommandInfo,
 	type Theme,
 	type ThemeColor,
 } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, type Component, type EditorComponent } from "@earendil-works/pi-tui";
 import { extractEmbeddedStatusBorder, extractInlineEditorLines } from "./editor-render.ts";
-import { expandQueuedInput, queuesDuringCompaction } from "./queued-input.ts";
+import {
+	expandQueuedInput,
+	queuesDuringCompaction,
+	supportsExtensionCommandDispatch,
+} from "./queued-input.ts";
 import {
 	DeliveryQueue,
 	parseQueuedCommand,
@@ -229,10 +235,13 @@ function userContent(item: QueuedMessage<ImageContent>): string | (TextContent |
 	return [{ type: "text", text: item.text }, ...item.images];
 }
 
-function itemCommand(item: Pick<QueuedMessage<ImageContent>, "text" | "images">): QueuedCommand | undefined {
+function itemCommand(
+	item: Pick<QueuedMessage<ImageContent>, "text" | "images">,
+	commands: readonly SlashCommandInfo[],
+): QueuedCommand | undefined {
 	// Treat an image-bearing row as a message so executing a command can never
 	// silently discard its attachments.
-	return item.images.length === 0 ? parseQueuedCommand(item.text) : undefined;
+	return item.images.length === 0 ? parseQueuedCommand(item.text, commands) : undefined;
 }
 
 export default function queueSteerExtension(pi: ExtensionAPI) {
@@ -244,10 +253,11 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 	let baseEditorFactory: EditorFactory | undefined;
 	let baseEditorFactoryCaptured = false;
 	let reloadSubmitTimer: ReturnType<typeof setTimeout> | undefined;
+	let commandContinuationTimer: ReturnType<typeof setTimeout> | undefined;
 	let renderingInline = false;
 	let paused = false;
 	let settingsManager: SettingsManager | undefined;
-	let blockingActivity: "compact" | "auto-compact" | "reload" | undefined;
+	let blockingActivity: "compact" | "auto-compact" | "reload" | "extension-command" | undefined;
 	let compactionFinishTimer: ReturnType<typeof setTimeout> | undefined;
 	let nativeCompactionInput: "none" | "pending" | "running" = "none";
 	const isCompacting = (): boolean => blockingActivity === "compact" || blockingActivity === "auto-compact";
@@ -295,6 +305,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 	 */
 	const timelineItems = (): TimelineItem[] => {
 		const modes = queueModes();
+		const commands = pi.getCommands();
 		const heldLane: Record<QueueLane, boolean> = {
 			steer: laneIsHeld("steer"),
 			followUp: laneIsHeld("followUp"),
@@ -315,7 +326,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 				removed: editSession?.isRemoved(item.id) ?? false,
 				movedLane: lane !== item.lane,
 				held: heldLane[item.lane] && (modes[item.lane] === "all" || heads[item.lane] === item.id),
-				command: itemCommand({ text, images }),
+				command: itemCommand({ text, images }, commands),
 			};
 		});
 		return [
@@ -356,8 +367,9 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		}
 		const mode = queueModes()[lane];
 		const headId = queue.peek(lane)?.id;
+		const commands = pi.getCommands();
 		const items = queue.shiftWhile(lane, (item) => (
-			!itemCommand(item) && (mode === "all" || item.id === headId)
+			!itemCommand(item, commands) && (mode === "all" || item.id === headId)
 		));
 		if (items.length === 0) {
 			renderQueue(ctx);
@@ -365,8 +377,12 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		}
 		let prepared: QueuedMessage<ImageContent>[];
 		try {
-			const commands = pi.getCommands();
-			prepared = items.map((item) => ({ ...item, text: expandQueuedInput(item.text, commands) }));
+			prepared = items.map((item) => ({
+				...item,
+				text: expandQueuedInput(item.text, commands, {
+					preserveExtensionCommand: item.images.length > 0,
+				}),
+			}));
 		} catch (error) {
 			queue.prependMany(items);
 			pauseAfterPreparationFailure(ctx, lane, error);
@@ -398,13 +414,22 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 	const executeCommandRow = (ctx: ExtensionContext, lane: QueueLane): boolean => {
 		const next = queue.peek(lane);
 		if (!next) return false;
-		const command = itemCommand(next);
+		const command = itemCommand(next, pi.getCommands());
 		if (!command) return false;
 		const submit = tuiSubmit;
 		if (command.kind === "reload" && !submit) {
 			paused = true;
 			renderQueue(ctx);
 			ctx.ui.notify("Could not run queued /reload; queue paused because no interactive submit handler is available", "error");
+			return false;
+		}
+		if (command.kind === "extension" && !supportsExtensionCommandDispatch(VERSION)) {
+			paused = true;
+			renderQueue(ctx);
+			ctx.ui.notify(
+				`Queued /${command.name} needs Pi 1.5.0 command dispatch (current: ${VERSION}); queue paused`,
+				"error",
+			);
 			return false;
 		}
 		queue.shift(lane);
@@ -414,11 +439,40 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 			startCompaction(ctx, command.instructions);
 			return true;
 		}
-		blockingActivity = "reload";
-		// Defer so the extension runtime is never torn down from inside this handler.
-		reloadSubmitTimer = setTimeout(() => {
-			reloadSubmitTimer = undefined;
-			submit?.("/reload");
+		if (command.kind === "reload") {
+			blockingActivity = "reload";
+			// Defer so the extension runtime is never torn down from inside this handler.
+			reloadSubmitTimer = setTimeout(() => {
+				reloadSubmitTimer = undefined;
+				submit?.("/reload");
+			}, 0);
+			return true;
+		}
+
+		// Pi 1.5.0's public expansion path dispatches registered commands. Keep
+		// the queue blocked through the current microtask turn: a handler that
+		// immediately starts a Pi turn gets normal lifecycle scheduling, while a
+		// no-turn handler releases the next row on the following timer tick.
+		blockingActivity = "extension-command";
+		try {
+			pi.sendUserMessage(next.text, { expandPromptTemplates: true });
+		} catch (error) {
+			blockingActivity = undefined;
+			queue.prepend(next);
+			paused = true;
+			renderQueue(ctx);
+			ctx.ui.notify(
+				`Could not dispatch queued /${command.name}; queue paused: ${error instanceof Error ? error.message : String(error)}`,
+				"error",
+			);
+			return false;
+		}
+		commandContinuationTimer = setTimeout(() => {
+			commandContinuationTimer = undefined;
+			if (blockingActivity === "extension-command") blockingActivity = undefined;
+			const current = activeContext ?? ctx;
+			renderQueue(current);
+			if (!paused && !editSession && current.isIdle()) dispatchFromIdle(current);
 		}, 0);
 		return true;
 	};
@@ -428,7 +482,12 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		if (!head) return false;
 		let prepared: QueuedMessage<ImageContent>;
 		try {
-			prepared = { ...head, text: expandQueuedInput(head.text, pi.getCommands()) };
+			prepared = {
+				...head,
+				text: expandQueuedInput(head.text, pi.getCommands(), {
+					preserveExtensionCommand: head.images.length > 0,
+				}),
+			};
 		} catch (error) {
 			pauseAfterPreparationFailure(ctx, lane, error);
 			return false;
@@ -466,7 +525,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 			return false;
 		}
 		const head = queue.peek(lane);
-		if (head && itemCommand(head)) return executeCommandRow(ctx, lane);
+		if (head && itemCommand(head, pi.getCommands())) return executeCommandRow(ctx, lane);
 		return sendHeadMessage(ctx, lane);
 	};
 
@@ -498,13 +557,20 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		renderQueue(ctx);
 	};
 
+	const deferExtensionCommand = (ctx: ExtensionContext, lane: QueueLane, text: string): void => {
+		queue.enqueue(lane, text);
+		paused = false;
+		renderQueue(ctx);
+	};
+
 	const sendFollowUpNow = (ctx: ExtensionContext): boolean => {
 		const head = queue.peek("followUp");
 		if (!head) return false;
-		const headCommand = itemCommand(head);
+		const headCommand = itemCommand(head, pi.getCommands());
 		if (headCommand) {
 			if (blockingActivity === "reload" || !ctx.isIdle()) {
-				ctx.ui.notify(`Queued /${headCommand.kind} runs when the agent is idle`, "info");
+				const name = headCommand.kind === "extension" ? headCommand.name : headCommand.kind;
+				ctx.ui.notify(`Queued /${name} runs when the agent is idle`, "info");
 				return false;
 			}
 			return executeCommandRow(ctx, "followUp");
@@ -644,7 +710,16 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 
 				if (keybindings.matches(data, "app.message.followUp")) {
 					const text = (editor.getExpandedText?.() ?? editor.getText()).trim();
-					if (isCompacting() && parseQueuedCommand(text)) {
+					const command = parseQueuedCommand(text, pi.getCommands());
+					// Pi checks extension commands before emitting input. Capture the
+					// configured follow-up action here so a busy command cannot run early.
+					if (command?.kind === "extension" && (isCompacting() || !ctx.isIdle())) {
+						deferExtensionCommand(ctx, "followUp", text);
+						editor.addToHistory?.(text);
+						editor.setText("");
+						return;
+					}
+					if (isCompacting() && command) {
 						deferCommand(ctx, text);
 						editor.addToHistory?.(text);
 						editor.setText("");
@@ -711,7 +786,17 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		let innerSubmit = editor.onSubmit;
 		if (innerSubmit) tuiSubmit = innerSubmit;
 		const wrappedSubmit = (text: string) => {
-			const command = parseQueuedCommand(text);
+			const command = parseQueuedCommand(text, pi.getCommands());
+			if (
+				!editSession
+				&& command?.kind === "extension"
+				&& (isCompacting() || !ctx.isIdle())
+			) {
+				deferExtensionCommand(ctx, "steer", text);
+				editor.addToHistory?.(text);
+				editor.setText("");
+				return;
+			}
 			if (!editSession && command && isCompacting()) {
 				deferCommand(ctx, text);
 				editor.addToHistory?.(text);
@@ -781,7 +866,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 			return { action: "handled" };
 		}
 
-		const command = parseQueuedCommand(event.text);
+		const command = parseQueuedCommand(event.text, pi.getCommands());
 		if (event.streamingBehavior === "steer" || event.streamingBehavior === "followUp") {
 			queue.enqueue(event.streamingBehavior, event.text, event.images);
 			paused = false;
@@ -871,6 +956,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		}
 		if (editorInstallTimer) clearTimeout(editorInstallTimer);
 		if (reloadSubmitTimer) clearTimeout(reloadSubmitTimer);
+		if (commandContinuationTimer) clearTimeout(commandContinuationTimer);
 		if (compactionFinishTimer) clearTimeout(compactionFinishTimer);
 		if (activeContext?.hasUI) {
 			const currentFactory = activeContext.ui.getEditorComponent();
@@ -889,6 +975,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		baseEditorFactory = undefined;
 		baseEditorFactoryCaptured = false;
 		reloadSubmitTimer = undefined;
+		commandContinuationTimer = undefined;
 		compactionFinishTimer = undefined;
 		editSession = undefined;
 		settingsManager = undefined;

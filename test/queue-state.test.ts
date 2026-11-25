@@ -204,6 +204,11 @@ function createHarness(options: {
 	mode?: "tui" | "rpc" | "json" | "print";
 	sendFailureAt?: number;
 	autocompleteVisible?: boolean;
+	onSendUserMessage?: (
+		content: unknown,
+		sendOptions: any,
+		controls: { setIdle(value: boolean): void },
+	) => void;
 } = {}) {
 	type Handler = (event: any, context: any) => any;
 	const handlers = new Map<string, Handler[]>();
@@ -280,7 +285,12 @@ function createHarness(options: {
 		sendUserMessage(content: unknown, sendOptions?: unknown) {
 			if (options.sendFailureAt === sent.length + 1) throw new Error("synthetic send failure");
 			sent.push({ content, options: sendOptions });
-			if (sendOptions) pending = true;
+			if (sendOptions && !(sendOptions as { expandPromptTemplates?: boolean }).expandPromptTemplates) pending = true;
+			options.onSendUserMessage?.(content, sendOptions, {
+				setIdle(value: boolean) {
+					idle = value;
+				},
+			});
 		},
 		getCommands: () => options.commands ?? [],
 	};
@@ -333,6 +343,19 @@ function createHarness(options: {
 			ui.setEditorComponent((tui, theme, editorKeybindings) => (
 				wrappedFactory(tui, theme, editorKeybindings)
 			));
+		},
+	};
+}
+
+function registeredExtensionCommand(name: string): SlashCommandInfo {
+	return {
+		name,
+		source: "extension",
+		sourceInfo: {
+			path: `/extensions/${name}.ts`,
+			source: "test",
+			scope: "temporary",
+			origin: "top-level",
 		},
 	};
 }
@@ -489,23 +512,142 @@ test("restores an idle row after a synchronous send failure", async () => {
 });
 
 test("delivers image-bearing command text as a message without dropping attachments", async () => {
-	const harness = createHarness();
 	const image: ImageContent = { type: "image", data: "AA==", mimeType: "image/png" };
-	await harness.emit("session_start");
-	await harness.emit("input", {
-		source: "interactive",
-		text: "/reload",
-		images: [image],
-		streamingBehavior: "followUp",
-	});
+	for (const text of ["/reload", "/retro keep this image"]) {
+		const harness = createHarness({ commands: [registeredExtensionCommand("retro")] });
+		await harness.emit("session_start");
+		await harness.emit("input", {
+			source: "interactive",
+			text,
+			images: [image],
+			streamingBehavior: "followUp",
+		});
 
-	assert.doesNotMatch(renderWidget(harness), /command row/);
-	await harness.emit("agent_end");
-	assert.deepEqual(harness.sent[0], {
-		content: [{ type: "text", text: "/reload" }, image],
-		options: { deliverAs: "followUp" },
+		assert.doesNotMatch(renderWidget(harness), /command row/);
+		await harness.emit("agent_end");
+		assert.deepEqual(harness.sent[0], {
+			content: [{ type: "text", text }, image],
+			options: { deliverAs: "followUp" },
+		});
+		assert.deepEqual(harness.submitted, []);
+	}
+});
+
+test("real editor follow-up action queues a busy extension command before Pi input dispatch", async () => {
+	const harness = createHarness({ commands: [registeredExtensionCommand("retro")] });
+	await harness.emit("session_start");
+	harness.editor.setText("/retro focus on testing");
+
+	// No input event is emitted here: Pi 1.5 checks commands before that event,
+	// so the editor wrapper must consume the configured follow-up action itself.
+	harness.editor.handleInput("alt-enter");
+	assert.equal(harness.sent.length, 0);
+	assert.match(renderWidget(harness), /\/retro focus on testing/);
+	await enqueue(harness, "followUp", "prompt after retro");
+
+	harness.setIdle(true);
+	await harness.emit("agent_settled");
+	await waitFor(() => harness.sent.length === 2);
+	assert.deepEqual(harness.sent, [
+		{
+			content: "/retro focus on testing",
+			options: { expandPromptTemplates: true },
+		},
+		{ content: "prompt after retro", options: undefined },
+	]);
+});
+
+test("busy Enter queues an extension command as steering while idle Enter stays native", async () => {
+	const busy = createHarness({ commands: [registeredExtensionCommand("retro")] });
+	await busy.emit("session_start");
+	busy.editor.onSubmit?.("/retro steer later");
+	assert.equal(busy.submitted.length, 0);
+	assert.match(renderWidget(busy), /steering queue/);
+	assert.match(renderWidget(busy), /\/retro steer later/);
+
+	const idle = createHarness({ commands: [registeredExtensionCommand("retro")] });
+	idle.setIdle(true);
+	await idle.emit("session_start");
+	idle.editor.onSubmit?.("/retro run normally");
+	assert.deepEqual(idle.submitted, ["/retro run normally"]);
+	assert.equal(idle.widget, undefined);
+});
+
+test("an extension command that starts a turn leaves the following prompt to normal scheduling", async () => {
+	const harness = createHarness({
+		commands: [registeredExtensionCommand("ask")],
+		onSendUserMessage(content, sendOptions, controls) {
+			if (content === "/ask start a turn" && sendOptions?.expandPromptTemplates) {
+				controls.setIdle(false);
+			}
+		},
 	});
-	assert.deepEqual(harness.submitted, []);
+	await harness.emit("session_start");
+	harness.editor.setText("/ask start a turn");
+	harness.editor.handleInput("alt-enter");
+	await enqueue(harness, "followUp", "after command turn");
+
+	harness.setIdle(true);
+	await harness.emit("agent_settled");
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.deepEqual(harness.sent, [{
+		content: "/ask start a turn",
+		options: { expandPromptTemplates: true },
+	}]);
+
+	await harness.emit("agent_end");
+	assert.deepEqual(harness.sent, [
+		{
+			content: "/ask start a turn",
+			options: { expandPromptTemplates: true },
+		},
+		{ content: "after command turn", options: { deliverAs: "followUp" } },
+	]);
+	harness.setIdle(true);
+	await harness.emit("agent_settled");
+	assert.equal(harness.sent.filter((item) => item.content === "after command turn").length, 1);
+});
+
+test("adjacent no-turn extension commands dispatch once in FIFO order before the following prompt", async () => {
+	const harness = createHarness({
+		commands: [registeredExtensionCommand("one"), registeredExtensionCommand("two")],
+	});
+	await harness.emit("session_start");
+	for (const text of ["/one first args", "/two second args"]) {
+		harness.editor.setText(text);
+		harness.editor.handleInput("alt-enter");
+	}
+	await enqueue(harness, "followUp", "after both commands");
+
+	harness.setIdle(true);
+	await harness.emit("agent_settled");
+	await waitFor(() => harness.sent.length === 3);
+	assert.deepEqual(harness.sent.map((item) => item.content), [
+		"/one first args",
+		"/two second args",
+		"after both commands",
+	]);
+	assert.deepEqual(harness.sent.slice(0, 2).map((item) => item.options), [
+		{ expandPromptTemplates: true },
+		{ expandPromptTemplates: true },
+	]);
+});
+
+test("restores and pauses a command row after a definite synchronous dispatch failure", async () => {
+	const harness = createHarness({
+		commands: [registeredExtensionCommand("retro")],
+		sendFailureAt: 1,
+	});
+	await harness.emit("session_start");
+	harness.editor.setText("/retro recover me");
+	harness.editor.handleInput("alt-enter");
+	harness.setIdle(true);
+
+	await harness.emit("agent_settled");
+	assert.equal(harness.sent.length, 0);
+	assert.match(renderWidget(harness), /\/retro recover me/);
+	assert.match(renderWidget(harness), /paused/);
+	assert.match(harness.notifications.at(-1)?.message ?? "", /Could not dispatch queued \/retro/);
 });
 
 test("does not take ownership of interactive-source input outside TUI mode", async () => {
@@ -1078,6 +1220,21 @@ test("snapshots rows arriving after reload scheduling at session shutdown", asyn
 	await second.emit("agent_settled");
 	assert.equal(second.sent[1]?.content, "arrived after scheduling");
 	assert.match(second.notifications[0]?.message ?? "", /Restored 2 queued rows after reload/);
+	await second.emit("session_shutdown", { reason: "quit" });
+});
+
+test("does not retain extension-command classification from the previous runtime", async () => {
+	const first = createHarness({ commands: [registeredExtensionCommand("temporary")] });
+	await first.emit("session_start", { reason: "startup" });
+	first.editor.setText("/temporary old registry");
+	first.editor.handleInput("alt-enter");
+	await first.emit("session_shutdown", { reason: "reload" });
+
+	const second = createHarness({ commands: [] });
+	second.setIdle(true);
+	await second.emit("session_start", { reason: "reload" });
+	await waitFor(() => second.sent.length === 1);
+	assert.deepEqual(second.sent, [{ content: "/temporary old registry", options: undefined }]);
 	await second.emit("session_shutdown", { reason: "quit" });
 });
 

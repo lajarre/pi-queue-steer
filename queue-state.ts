@@ -1,16 +1,22 @@
+import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
+
 export type QueueLane = "steer" | "followUp";
 
 /** A queued row that executes a Pi command instead of becoming an LLM message. */
-export interface QueuedCommand {
-	kind: "compact" | "reload";
-	instructions?: string;
-}
+export type QueuedCommand =
+	| { kind: "compact"; instructions?: string }
+	| { kind: "reload" }
+	| { kind: "extension"; name: string };
 
 /**
  * Parse row text as a queueable command. Commands are recognised at dispatch
- * and render time, so editing a row into or out of command form just works.
+ * and render time from the current registry, so reloads and row edits cannot
+ * retain a stale extension-command classification.
  */
-export function parseQueuedCommand(text: string): QueuedCommand | undefined {
+export function parseQueuedCommand(
+	text: string,
+	commands: readonly SlashCommandInfo[] = [],
+): QueuedCommand | undefined {
 	const trimmed = text.trim();
 	if (trimmed === "/reload") return { kind: "reload" };
 	if (trimmed === "/compact") return { kind: "compact" };
@@ -18,7 +24,13 @@ export function parseQueuedCommand(text: string): QueuedCommand | undefined {
 		const instructions = trimmed.slice("/compact ".length).trim();
 		return { kind: "compact", instructions: instructions || undefined };
 	}
-	return undefined;
+	if (!trimmed.startsWith("/")) return undefined;
+	// Match Pi's command parser: arguments begin at the first literal space.
+	const spaceIndex = trimmed.indexOf(" ");
+	const name = spaceIndex === -1 ? trimmed.slice(1) : trimmed.slice(1, spaceIndex);
+	return commands.some((command) => command.source === "extension" && command.name === name)
+		? { kind: "extension", name }
+		: undefined;
 }
 
 export interface QueuedMessage<TImage = unknown> {

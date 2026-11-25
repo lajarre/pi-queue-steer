@@ -80,20 +80,23 @@ The extension hands messages back to Pi’s native queues only when their delive
 
 Queued `/do-less this code`, `/skill:bro` and `/bro` rows stay short and editable, then expand when delivered. `/bro` is shorthand for `/skill:bro` unless a built-in, prompt or extension already uses that name. Template arguments and images are preserved; unknown slash input remains ordinary text.
 
-Pi cannot invoke arbitrary commands through its public extension API. `/compact` and `/reload` are the supported built-ins. A queued extension command pauses delivery until you edit or remove it.
+On Pi 1.5.0 and later, text-only invocations found in the current extension-command registry stay short and editable, then dispatch through Pi's public `sendUserMessage(..., { expandPromptTemplates: true })` path when they reach the idle queue head. Unknown slash input remains ordinary text; image-bearing command text is delivered as a message so attachments are never discarded.
 
 ## Command rows
 
-Text-only rows whose text is exactly `/compact`, `/compact <instructions>` or `/reload` are command rows. A row with image attachments remains a normal message even if its text matches a command, so attachments are never discarded. Command rows execute the Pi command instead of becoming an LLM message:
+Text-only rows are command rows when they are `/compact`, `/compact <instructions>`, `/reload`, or an invocation from Pi's current registered extension-command list. Classification happens from the current session registry at render and dispatch time, so a command is never guessed from an earlier session. A row with image attachments remains a normal message even if its text matches a command, so attachments are never discarded. Command rows dispatch the Pi command instead of becoming an LLM message:
 
-- `Option+Enter` while the agent works queues the command in follow-up order
-- a command row executes only once the agent is idle; rows behind it wait — so `/compact` followed by `continue` compacts first and delivers `continue` after compaction completes
+- `Option+Enter` while the agent works queues the command in follow-up order instead of letting Pi execute it before the input event
+- busy `Enter` keeps steering intent for registered extension commands; idle `Enter` keeps Pi's normal command behavior
+- a command row dispatches only once the agent is idle; rows behind it wait — so `/compact` followed by `continue` compacts first and delivers `continue` after compaction completes
+- a registered command that starts no Pi turn releases the next row; a command that immediately starts a turn leaves later rows to normal Pi scheduling
 - `/reload` runs Pi’s built-in reload; committed rows queued behind it retain their IDs, lanes, attachments and pause state across the runtime swap
 - idle `/compact` uses Pi’s public compaction API; queued rows resume when compaction completes, fails or is cancelled
 - `/reload` submitted while the agent works or tracked compaction runs stays queued instead of showing Pi’s built-in wait warning
 - `Enter` on `/compact` while the agent works uses Pi’s public compaction API and holds visible rows until compaction settles
 - ordinary messages submitted during compaction remain in Pi’s native queue and can run before extension-owned command rows after compaction finishes
 - `Option+Enter` on a command while the agent is idle executes it immediately instead of sending the text to the model
+- command arguments are preserved exactly after command-name matching; no command text is shell-evaluated
 - command rows show a `⚙` marker and pause, resume and edit like any other row; editing a row into or out of command form just works
 
 ## Editing semantics
@@ -122,7 +125,9 @@ Queue state, pause state and edit drafts are session-local. They never enter the
 
 ## Public API limits
 
-Pi’s public `sendUserMessage` API is fire-and-forget. The extension restores synchronous dispatch failures and preflight/expansion failures without reordering, but Pi does not expose later asynchronous input rejection to extensions. Inferring rejection from queue timing could duplicate a delayed successful handoff, so the extension does not do that.
+Pi 1.5.0 is the minimum host for queued registered commands because it adds public `sendUserMessage(..., { expandPromptTemplates: true })` command dispatch. Older hosts retain the safe pre-existing behavior: discovered extension-command text is not handed to the model and pauses for editing or removal.
+
+Pi’s public `sendUserMessage` API is fire-and-forget. The extension restores synchronous dispatch failures and preflight/expansion failures without reordering, but Pi does not expose command success or later asynchronous input rejection to extensions. Inferring rejection from queue timing could duplicate a delayed successful handoff, so the extension does not do that. Dispatch acceptance therefore promises ordering, not successful completion of arbitrary command work.
 
 Pi also exposes queued `/reload` only through the TUI editor’s `void` submit callback. The extension prevents known busy and compaction conflicts and restores trailing rows on a successful runtime swap, but Pi cannot acknowledge or reject that submit back to the extension.
 
