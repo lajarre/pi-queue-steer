@@ -692,12 +692,6 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		renderQueue(ctx);
 	};
 
-	const deferExtensionCommand = (ctx: ExtensionContext, lane: QueueLane, text: string): void => {
-		queue.enqueue(lane, text);
-		paused = false;
-		renderQueue(ctx);
-	};
-
 	const sendFollowUpNow = (ctx: ExtensionContext): boolean => {
 		const head = queue.peek("followUp");
 		if (!head) return false;
@@ -852,13 +846,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 					const command = parseQueuedCommand(text, pi.getCommands());
 					// Pi checks extension commands before emitting input. Capture the
 					// configured follow-up action here so a busy command cannot run early.
-					if (command?.kind === "extension" && (isCompacting() || !ctx.isIdle())) {
-						deferExtensionCommand(ctx, "followUp", text);
-						editor.addToHistory?.(text);
-						editor.setText("");
-						return;
-					}
-					if (isCompacting() && command) {
+					if (command && (isCompacting() || (command.kind === "extension" && !ctx.isIdle()))) {
 						deferCommand(ctx, text);
 						editor.addToHistory?.(text);
 						editor.setText("");
@@ -926,17 +914,8 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		if (innerSubmit) tuiSubmit = innerSubmit;
 		const wrappedSubmit = (text: string) => {
 			const command = parseQueuedCommand(text, pi.getCommands());
-			if (
-				!editSession
-				&& command?.kind === "extension"
-				&& (isCompacting() || !ctx.isIdle())
-			) {
-				deferExtensionCommand(ctx, "steer", text);
-				editor.addToHistory?.(text);
-				editor.setText("");
-				return;
-			}
-			if (!editSession && command && isCompacting()) {
+			// Plain submit leaves extension commands to Pi even during compaction.
+			if (!editSession && command && command.kind !== "extension" && isCompacting()) {
 				deferCommand(ctx, text);
 				editor.addToHistory?.(text);
 				editor.setText("");

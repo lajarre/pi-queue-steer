@@ -5,12 +5,13 @@
 ### Added
 
 - Queue registered Pi extension commands from the current session registry and dispatch them in FIFO order through Pi 1.5.0's public command-expansion path.
-- Preserve busy steering/follow-up intent before Pi's command-first input handling, including no-turn, immediate-turn, adjacent-command and attachment safeguards.
+- Capture explicit follow-ups before Pi's command-first input handling, including no-turn, immediate-turn, adjacent-command and attachment safeguards.
 - Add an Option-free queue workflow through documented Pi action bindings (`Ctrl+Q` follow-up and `F6` row selection), plus edit-only `F7` lane switching and `F8` next-row navigation while retaining the existing Option keys.
 - Show context-sensitive effective controls in an additive below-editor hint before rows exist, while a queue is visible, and while editing, including the selected row's lane direction and configured save/cancel bindings.
 
 ### Fixed
 
+- Restored native `Enter` for registered extension commands while Pi is working, so interactive commands open immediately unless explicitly queued with the follow-up key.
 - Keep follow-up aliases out of queue-box resume, send-next and steering hints because those actions accept only the configured submit binding outside row editing.
 
 ## 0.2.2 - 2026-10-01

@@ -688,21 +688,19 @@ test("dispatches an edited extension command with the same normalized invocation
 	});
 });
 
-test("busy Enter queues an extension command as steering while idle Enter stays native", async () => {
-	const busy = createHarness({ commands: [registeredExtensionCommand("retro")] });
-	await busy.emit("session_start");
-	busy.editor.onSubmit?.("/retro steer later");
-	assert.equal(busy.submitted.length, 0);
-	assert.match(renderWidget(busy), /steering queue/);
-	assert.match(renderWidget(busy), /\/retro steer later/);
+for (const state of ["busy", "compacting", "idle"] as const) {
+	test(`Enter submits a registered command directly to Pi while ${state}`, async () => {
+		const harness = createHarness({ commands: [registeredExtensionCommand("pick")] });
+		harness.setIdle(state === "idle");
+		await harness.emit("session_start");
+		if (state === "compacting") await harness.emit("session_before_compact", { reason: "threshold" });
 
-	const idle = createHarness({ commands: [registeredExtensionCommand("retro")] });
-	idle.setIdle(true);
-	await idle.emit("session_start");
-	idle.editor.onSubmit?.("/retro run normally");
-	assert.deepEqual(idle.submitted, ["/retro run normally"]);
-	assert.equal(idle.widget, undefined);
-});
+		harness.editor.onSubmit?.("/pick 2");
+		assert.deepEqual(harness.submitted, ["/pick 2"]);
+		assert.equal(harness.widget, undefined);
+		assert.deepEqual(harness.sent, []);
+	});
+}
 
 test("an extension command that starts a turn leaves the following prompt to normal scheduling", async () => {
 	const harness = createHarness({

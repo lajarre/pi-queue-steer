@@ -57,7 +57,7 @@ Pi configuration replaces an action’s defaults, so the arrays deliberately ret
 
 | Context | Key | Action |
 |---|---|---|
-| Agent working | `Enter` | Add visible steering for Pi’s next safe turn boundary |
+| Agent working | `Enter` | Steer with an ordinary message; run a registered extension command immediately through Pi |
 | Agent working | `Ctrl+Q` or `Option+Enter` | Add a visible follow-up for after the run |
 | Agent idle | `Ctrl+Q` or `Option+Enter` | Submit now, like regular `Enter`; there is no active run to follow up |
 | Queue visible | `F6` or `Option+Up` | Select the most recently queued row |
@@ -102,7 +102,7 @@ On Pi 1.5.0 and later, text-only invocations found in the current extension-comm
 Text-only rows are command rows when they are `/compact`, `/compact <instructions>`, `/reload`, or an invocation from Pi's current registered extension-command list. Classification happens from the current session registry at render and dispatch time, so a command is never guessed from an earlier session. A row with image attachments remains a normal message even if its text matches a command, so attachments are never discarded. Command rows dispatch the Pi command instead of becoming an LLM message:
 
 - the configured `app.message.followUp` key while the agent works (`Ctrl+Q` or `Option+Enter` in the example) queues the command in follow-up order instead of letting Pi execute it before the input event
-- busy `Enter` keeps steering intent for registered extension commands; idle `Enter` keeps Pi's normal command behavior
+- plain `Enter` leaves registered extension commands to Pi, even while streaming or compacting: `/yank` + `Enter` opens its picker now; `/retro` + the follow-up key queues it for later
 - a command row dispatches only once the agent is idle; rows behind it wait — so `/compact` followed by `continue` compacts first and delivers `continue` after compaction completes
 - a registered command that starts no Pi turn releases the next row; a command that immediately starts a turn leaves later rows to normal Pi scheduling
 - `/reload` runs Pi’s built-in reload; committed rows queued behind it retain their IDs, lanes, attachments and pause state across the runtime swap
