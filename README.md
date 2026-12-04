@@ -78,7 +78,7 @@ A small additive widget below the editor always shows the effective follow-up an
 
 ## Delivery semantics
 
-A row is **queued** while it remains in a colored box: it is session-local, editable and absent from the transcript. A row is **delivered** after it leaves the box and Pi records it as a normal user message. Delivery is a handoff to Pi, not proof that a command or model run later succeeds.
+A row is **queued** while it remains in a colored box: it is session-local, editable and absent from the transcript. After it leaves the box, an ordinary message row is handed to Pi and recorded as a normal user message; a command row is handed to command dispatch and may add no literal user message. Delivery is a handoff to Pi, not proof that a command or model run later succeeds.
 
 The extension keeps Pi’s 2 delivery classes:
 
@@ -89,7 +89,7 @@ The extension keeps Pi’s 2 delivery classes:
 - each lane keeps its own first-in, first-out order
 - Pi’s `one-at-a-time` and `all` settings apply independently at active-run delivery boundaries
 
-The extension hands messages back to Pi’s native queues only when their delivery boundary arrives. They remain visible and editable before that point. Pi records delivered rows as normal user messages. Queue ownership is TUI-only; RPC, JSON and print-mode input pass through unchanged.
+The extension hands ordinary messages back to Pi’s native queues only when their delivery boundary arrives. They remain visible and editable before that point, then Pi records them as normal user messages. Command rows instead enter Pi’s command-dispatch path when idle. Queue ownership is TUI-only; RPC, JSON and print-mode input pass through unchanged.
 
 ## Prompt templates and Agent Skills
 

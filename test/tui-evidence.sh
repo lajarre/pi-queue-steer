@@ -156,6 +156,7 @@ capture_plain "controls-busy-empty"
 queue_follow_up_ctrl_q "first control row"
 queue_follow_up_ctrl_q "second control row"
 wait_screen "f6/alt+up edit queued row (2)"
+wait_screen "ctrl+q/alt+enter add follow-up · enter send next · f6/alt+up edit"
 capture_plain "controls-queue"
 tmux -S "$SOCKET" send-keys -t "$PANE" F6
 wait_screen "f6/alt+up prev"
@@ -206,7 +207,18 @@ wait_file "$STATE_DIR/provider-calls.jsonl" "BLOCK:abort"
 queue_follow_up "after abort resume"
 tmux -S "$SOCKET" send-keys -t "$PANE" Escape
 wait_screen "paused"
+wait_screen "enter resume · f6/alt+up edit · escape keep paused"
 capture_plain "abort-paused"
+calls_before_ctrlq=$(wc -l < "$STATE_DIR/provider-calls.jsonl")
+tmux -S "$SOCKET" send-keys -t "$PANE" C-q
+sleep 0.2
+wait_screen "enter resume · f6/alt+up edit · escape keep paused"
+calls_after_ctrlq=$(wc -l < "$STATE_DIR/provider-calls.jsonl")
+if (( calls_after_ctrlq != calls_before_ctrlq )); then
+	echo "Empty Ctrl+Q unexpectedly dispatched while the queue was paused" >&2
+	exit 1
+fi
+capture_plain "abort-still-paused-after-ctrlq"
 tmux -S "$SOCKET" send-keys -t "$PANE" Enter
 wait_screen "FAUX RESPONSE: after abort resume" 20
 
@@ -312,6 +324,6 @@ fi
 	echo "manual events: $(tr '\n' ' ' < "$ARTIFACT_DIR/manual-events.jsonl")"
 	echo "overflow events: $(tr '\n' ' ' < "$ARTIFACT_DIR/overflow-events.jsonl")"
 	echo "runtime initializations across two queued reloads: $(wc -l < "$ARTIFACT_DIR/reload-runtime-inits.log")"
-	echo "captures: controls-idle-empty, controls-busy-empty, controls-queue, controls-edit-ordinary, controls-edit-split, abort-paused, manual-reload-resources, native-before-command, automatic-overflow, all-mode"
+	echo "captures: controls-idle-empty, controls-busy-empty, controls-queue, controls-edit-ordinary, controls-edit-split, abort-paused, abort-still-paused-after-ctrlq, manual-reload-resources, native-before-command, automatic-overflow, all-mode"
 } > "$ARTIFACT_DIR/summary.txt"
 cat "$ARTIFACT_DIR/summary.txt"

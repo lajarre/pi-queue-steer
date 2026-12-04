@@ -63,7 +63,7 @@ Live-model coverage is successful threshold compaction and mid-run steering. Fai
 
 `test/tui-evidence.sh` starts the real resolved Pi TUI under tmux with a deterministic faux provider. It uses actual terminal key sequences, public compaction lifecycle events, public provider registration, actual runtime reloads, and Pi's real native compaction queue. Its temporary agent directory applies the documented `Ctrl+Q`/`F6` action aliases without touching live configuration.
 
-The control scenario captures the additive below-editor hint at ordinary and split widths for idle empty, busy empty, queued and editing states. It drives `Ctrl+Q`, `F6`, `F7`, `F8` and `Enter` through the real TUI, verifies both row-navigation directions, and shows the selected row’s exact lane move plus all save/cancel keys without replacing the global footer.
+The control scenario captures the additive below-editor hint at ordinary and split widths for idle empty, busy empty, queued and editing states. It drives `Ctrl+Q`, `F6`, `F7`, `F8` and `Enter` through the real TUI, verifies both row-navigation directions, and shows the selected row’s exact lane move plus all save/cancel keys without replacing the global footer. It also checks that queue-box resume, send-next and steering actions advertise only the configured submit binding; an empty `Ctrl+Q` press leaves a paused queue paused before `Enter` resumes it.
 
 Run:
 

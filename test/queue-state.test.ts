@@ -505,6 +505,28 @@ test("uses compact queue chrome at narrow terminal widths", async () => {
 	assert.deepEqual(component.render(20), ["queued S1 F1"]);
 });
 
+test("queue-box help keeps submit-only actions separate from edit-save aliases", async () => {
+	const followUps = createHarness();
+	await followUps.emit("session_start");
+	await enqueue(followUps, "followUp", "send later");
+
+	const queued = renderWidget(followUps, 100);
+	assert.match(queued, /ctrl\+q\/alt\+enter add follow-up · enter send next · f6\/alt\+up edit/);
+	assert.doesNotMatch(queued, /enter\/ctrl\+q\/alt\+enter send next/);
+
+	followUps.editor.handleInput("escape");
+	const paused = renderWidget(followUps, 100);
+	assert.match(paused, /enter resume · f6\/alt\+up edit · escape keep paused/);
+	assert.doesNotMatch(paused, /ctrl\+q\/alt\+enter resume/);
+
+	const steering = createHarness();
+	await steering.emit("session_start");
+	await enqueue(steering, "steer", "steer later");
+	const steerQueued = renderWidget(steering, 100);
+	assert.match(steerQueued, /enter steer\/send next · f6\/alt\+up edit/);
+	assert.doesNotMatch(steerQueued, /enter\/ctrl\+q\/alt\+enter steer\/send next/);
+});
+
 test("shows effective Option-free controls in an additive bottom hint", async () => {
 	const harness = createHarness();
 	await harness.emit("session_start");

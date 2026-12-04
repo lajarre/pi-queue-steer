@@ -123,6 +123,7 @@ interface QueueControls {
 	next: string;
 	toggleLane: string;
 	remove: string;
+	submit: string;
 	save: string;
 	cancel: string;
 }
@@ -258,10 +259,10 @@ class QueueTimelineWidget implements Component {
 				? `${this.controls.previous} prev · ${this.controls.next} next · ${this.controls.toggleLane} lane · ${this.controls.save} save · ${this.controls.cancel} cancel`
 				: `${this.controls.previous}/${this.controls.next} move here · ${this.controls.cancel} cancel`
 			: this.paused
-				? `${this.controls.save} resume · ${this.controls.previous} edit · ${this.controls.cancel} keep paused`
+				? `${this.controls.submit} resume · ${this.controls.previous} edit · ${this.controls.cancel} keep paused`
 				: lane === "steer"
-					? `${this.controls.save} steer/send next · ${this.controls.previous} edit`
-					: `${this.controls.followUp} add follow-up · ${this.controls.save} send next · ${this.controls.previous} edit`;
+					? `${this.controls.submit} steer/send next · ${this.controls.previous} edit`
+					: `${this.controls.followUp} add follow-up · ${this.controls.submit} send next · ${this.controls.previous} edit`;
 		lines.push(`${border("│")} ${fitCell(this.theme.fg("dim", help), cellWidth)} ${border("│")}`);
 		lines.push(border(`└${"─".repeat(width - 2)}┘`));
 	}
@@ -383,6 +384,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 			next: keyList(NEXT_ROW_KEYS),
 			toggleLane: keyList(TOGGLE_LANE_KEYS),
 			remove: keyList(REMOVE_ROW_KEYS),
+			submit: keyList(submitKeys) || "unbound",
 			save: keyList(["enter", ...submitKeys, ...followUpKeys]),
 			cancel: keyList(configuredKeys(activeKeybindings, "app.interrupt", ["escape"])) || "unbound",
 		};
