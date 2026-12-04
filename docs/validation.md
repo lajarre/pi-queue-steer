@@ -4,26 +4,18 @@ This document records the deterministic validation matrix for compaction-aware c
 
 ## Automated suite
 
-The Pi package ranges are intentionally unpinned. The lockfile records the versions used for a reproducible checkout, but the package manifest does not declare an artificial Pi compatibility target.
+Development dependencies pin Pi 1.5.0 for a reproducible checkout and command-dispatch compatibility target.
 
-Run the resolved dependency set:
+Run the pinned dependency set:
 
 ```bash
 npm ci --ignore-scripts
 npm run ci
 ```
 
-Refresh to the current Pi packages before compatibility review:
+Compatibility review can temporarily install another matched Pi package set, but release verification returns the lockfile and manifest to the pinned versions before running `npm run ci`.
 
-```bash
-npm update --ignore-scripts \
-  @earendil-works/pi-ai \
-  @earendil-works/pi-coding-agent \
-  @earendil-works/pi-tui
-npm run ci
-```
-
-The suite covers queue/edit invariants, command classification, images, one-at-a-time and all-mode delivery, synchronous partial handoff restoration, non-TUI pass-through, prompt and Skill expansion, manual compaction success/failure, automatic overflow compaction, retry ordering, settled-handler launch ordering, repeated reload restoration, and compaction/native-input ordering.
+The suite covers queue/edit invariants, command classification, images, one-at-a-time and all-mode delivery, synchronous partial handoff restoration, non-TUI pass-through, prompt and Skill expansion, manual compaction success/failure, automatic compaction, retry ordering, settled-handler launch ordering, repeated reload restoration, compaction/native-input ordering, Option-free editor navigation, committed lane direction and effective bottom hints.
 
 Release 0.2.2: 86 tests passed on both Pi 0.87.0 (the lockfile) and Pi 1.0.0 (the current installed release).
 
@@ -69,7 +61,9 @@ Live-model coverage is successful threshold compaction and mid-run steering. Fai
 
 ## Real TUI evidence
 
-`test/tui-evidence.sh` starts the real resolved Pi TUI under tmux with a deterministic faux provider. It uses actual terminal key sequences, public compaction lifecycle events, public provider registration, actual runtime reloads, and Pi's real native compaction queue.
+`test/tui-evidence.sh` starts the real resolved Pi TUI under tmux with a deterministic faux provider. It uses actual terminal key sequences, public compaction lifecycle events, public provider registration, actual runtime reloads, and Pi's real native compaction queue. Its temporary agent directory applies the documented `Ctrl+Q`/`F6` action aliases without touching live configuration.
+
+The control scenario captures the additive below-editor hint at ordinary and split widths for idle empty, busy empty, queued and editing states. It drives `Ctrl+Q`, `F6`, `F7`, `F8` and `Enter` through the real TUI, verifies both row-navigation directions, and shows the selected row’s exact lane move plus all save/cancel keys without replacing the global footer.
 
 Run:
 

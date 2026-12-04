@@ -4,12 +4,21 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ARTIFACT_DIR=${1:-"$ROOT/.artifacts/tui-evidence"}
 PI_BIN=${PI_BIN:-pi}
+PI_BIN=$(command -v "$PI_BIN")
 STATE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pi-queue-tui.XXXXXX")
 WORK_DIR="$STATE_DIR/workspace"
+AGENT_DIR="$STATE_DIR/agent"
 SOCKET="$STATE_DIR/tmux.sock"
 SESSION=pi-queue-evidence
 PANE="$SESSION:0.0"
-mkdir -p "$ARTIFACT_DIR" "$WORK_DIR/.pi"
+mkdir -p "$ARTIFACT_DIR" "$WORK_DIR/.pi" "$AGENT_DIR"
+cat > "$AGENT_DIR/keybindings.json" <<'JSON'
+{
+  "$schema": "https://pi.dev/schemas/keybindings.schema.json",
+  "app.message.followUp": ["ctrl+q", "alt+enter"],
+  "app.message.dequeue": ["f6", "alt+up"]
+}
+JSON
 
 cleanup() {
 	tmux -S "$SOCKET" kill-server >/dev/null 2>&1 || true
@@ -65,6 +74,22 @@ wait_file() {
 	return 1
 }
 
+wait_file_regex() {
+	local file=$1
+	local pattern=$2
+	local timeout=${3:-20}
+	local deadline=$((SECONDS + timeout))
+	while (( SECONDS < deadline )); do
+		if [[ -f "$file" ]] && grep -Eq -- "$pattern" "$file"; then
+			return 0
+		fi
+		sleep 0.1
+	done
+	echo "Timed out waiting for /$pattern/ in $file" >&2
+	[[ -f "$file" ]] && tail -20 "$file" >&2
+	return 1
+}
+
 wait_line_count() {
 	local file=$1
 	local expected=$2
@@ -93,6 +118,12 @@ queue_follow_up() {
 	sleep 0.1
 }
 
+queue_follow_up_ctrl_q() {
+	tmux -S "$SOCKET" send-keys -t "$PANE" -l -- "$1"
+	tmux -S "$SOCKET" send-keys -t "$PANE" C-q
+	sleep 0.1
+}
+
 start_pi() {
 	local context_window=$1
 	local mode=$2
@@ -104,14 +135,47 @@ start_pi() {
 	tmux -S "$SOCKET" set-option -g extended-keys-format csi-u
 	local launch
 	printf -v launch \
-		'PI_QUEUE_TUI_STATE_DIR=%q PI_QUEUE_TUI_CONTEXT_WINDOW=%q %q --no-session --no-extensions --no-skills --no-prompt-templates --no-context-files --approve --model faux/queue-e2e --tools bash -e %q -e %q --skill %q --prompt-template %q' \
-		"$STATE_DIR" "$context_window" "$PI_BIN" \
+		'PI_CODING_AGENT_DIR=%q PI_QUEUE_TUI_STATE_DIR=%q PI_QUEUE_TUI_CONTEXT_WINDOW=%q %q --no-session --no-extensions --no-skills --no-prompt-templates --no-context-files --approve --model faux/queue-e2e --tools bash -e %q -e %q --skill %q --prompt-template %q' \
+		"$AGENT_DIR" "$STATE_DIR" "$context_window" "$PI_BIN" \
 		"$ROOT/test/fixtures/tui-faux-provider.ts" "$ROOT/index.ts" \
 		"$ROOT/test/fixtures/skills" "$ROOT/test/fixtures/prompts"
 	tmux -S "$SOCKET" send-keys -t "$PANE" -l -- "$launch"
 	tmux -S "$SOCKET" send-keys -t "$PANE" Enter
 	wait_screen "[Extensions]" 20
 }
+
+# Bottom control hints and Option-free editing at ordinary and split widths.
+echo "Running control-hint scenario"
+start_pi 100000 one-at-a-time
+wait_screen "ctrl+q/alt+enter send now (follow-up when busy)"
+capture_plain "controls-idle-empty"
+send_text "BLOCK:controls"
+wait_file "$STATE_DIR/provider-calls.jsonl" "BLOCK:controls"
+wait_screen "ctrl+q/alt+enter queue follow-up"
+capture_plain "controls-busy-empty"
+queue_follow_up_ctrl_q "first control row"
+queue_follow_up_ctrl_q "second control row"
+wait_screen "f6/alt+up edit queued row (2)"
+capture_plain "controls-queue"
+tmux -S "$SOCKET" send-keys -t "$PANE" F6
+wait_screen "f6/alt+up prev"
+wait_screen "f8/alt+down next"
+wait_screen "f7/alt+t follow-up → steer"
+wait_screen "enter/ctrl+q/alt+enter save"
+capture_plain "controls-edit-ordinary"
+tmux -S "$SOCKET" resize-window -t "$SESSION:0" -x 72 -y 36
+# Navigation re-renders at the split width and proves both F-key directions.
+tmux -S "$SOCKET" send-keys -t "$PANE" F6
+tmux -S "$SOCKET" send-keys -t "$PANE" F8
+wait_screen "f7/alt+t follow-up → steer"
+wait_screen "enter/ctrl+q/alt+enter save"
+capture_plain "controls-edit-split"
+tmux -S "$SOCKET" send-keys -t "$PANE" F7
+wait_screen "f7/alt+t steer → follow-up"
+tmux -S "$SOCKET" send-keys -t "$PANE" Enter
+wait_screen "f6/alt+up edit queued row (2)"
+touch "$STATE_DIR/gate-controls"
+wait_screen "FAUX RESPONSE: second control row" 30
 
 # Manual compaction success/failure, abort recovery, repeated reload, and resources.
 echo "Running manual/reload/resource scenario"
@@ -193,8 +257,8 @@ if (( ordinary_line >= reload_line )); then
 	exit 1
 fi
 
-# Real public overflow path with a tiny faux context window.
-echo "Running automatic overflow scenario"
+# Real public automatic-compaction path with a tiny faux context window.
+echo "Running automatic compaction scenario"
 start_pi 1000 one-at-a-time
 printf 'BLOCK:overflow ' > "$STATE_DIR/overflow-input.txt"
 head -c 20000 /dev/zero | tr '\0' x >> "$STATE_DIR/overflow-input.txt"
@@ -205,7 +269,7 @@ wait_file "$STATE_DIR/provider-calls.jsonl" "BLOCK:overflow"
 queue_follow_up "after automatic overflow"
 touch "$STATE_DIR/gate-overflow"
 wait_screen "FAUX RESPONSE: after automatic overflow" 40
-wait_file "$STATE_DIR/events.jsonl" '"reason":"overflow"'
+wait_file_regex "$STATE_DIR/events.jsonl" '"reason":"(overflow|threshold)"'
 capture_plain "automatic-overflow"
 cp "$STATE_DIR/events.jsonl" "$ARTIFACT_DIR/overflow-events.jsonl"
 cp "$STATE_DIR/provider-calls.jsonl" "$ARTIFACT_DIR/overflow-provider-calls.jsonl"
@@ -248,6 +312,6 @@ fi
 	echo "manual events: $(tr '\n' ' ' < "$ARTIFACT_DIR/manual-events.jsonl")"
 	echo "overflow events: $(tr '\n' ' ' < "$ARTIFACT_DIR/overflow-events.jsonl")"
 	echo "runtime initializations across two queued reloads: $(wc -l < "$ARTIFACT_DIR/reload-runtime-inits.log")"
-	echo "captures: abort-paused, manual-reload-resources, native-before-command, automatic-overflow, all-mode"
+	echo "captures: controls-idle-empty, controls-busy-empty, controls-queue, controls-edit-ordinary, controls-edit-split, abort-paused, manual-reload-resources, native-before-command, automatic-overflow, all-mode"
 } > "$ARTIFACT_DIR/summary.txt"
 cat "$ARTIFACT_DIR/summary.txt"

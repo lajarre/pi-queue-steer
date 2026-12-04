@@ -2,7 +2,6 @@ import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/compat";
 import {
 	CustomEditor,
-	keyText,
 	SettingsManager,
 	VERSION,
 	type ExtensionAPI,
@@ -11,7 +10,15 @@ import {
 	type Theme,
 	type ThemeColor,
 } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth, visibleWidth, type Component, type EditorComponent } from "@earendil-works/pi-tui";
+import {
+	matchesKey,
+	truncateToWidth,
+	visibleWidth,
+	type Component,
+	type EditorComponent,
+	type KeybindingsManager,
+	type KeyId,
+} from "@earendil-works/pi-tui";
 import { extractEmbeddedStatusBorder, extractInlineEditorLines } from "./editor-render.ts";
 import {
 	expandQueuedInput,
@@ -28,9 +35,12 @@ import {
 } from "./queue-state.ts";
 
 const WIDGET_ID = "queue-steer.timeline";
+const HINT_WIDGET_ID = "queue-steer.controls";
 const EDITOR_FEATURES = Symbol.for("@tmustier/pi-editor-features");
 const QUEUE_STEER_FEATURE = "queue-steer";
-const NEXT_ROW_KEY = "alt+down";
+const NEXT_ROW_KEYS = ["f8", "alt+down"] as const;
+const TOGGLE_LANE_KEYS = ["f7", "alt+t"] as const;
+const REMOVE_ROW_KEYS = ["alt+x"] as const;
 const SUBMIT_GUARD = Symbol.for("@tmustier/pi-queue-steer.submit-guard");
 
 /** Queue state parked on globalThis across Pi's in-process runtime swap. */
@@ -41,9 +51,6 @@ interface ReloadStash {
 declare global {
 	var __tmustierPiQueueSteerReloadStash: ReloadStash | undefined;
 }
-const REMOVE_ROW_KEY = "alt+x";
-const TOGGLE_LANE_KEY = "alt+t";
-
 type QueueMode = "all" | "one-at-a-time";
 type EditorFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 type ComposedEditorFactory = EditorFactory & { [EDITOR_FEATURES]?: ReadonlySet<string> };
@@ -72,9 +79,52 @@ function fitCell(content: string, width: number): string {
 	return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
 }
 
-function nextRowKeyText(): string {
-	const previous = keyText("app.message.dequeue");
-	return /up$/i.test(previous) ? previous.replace(/up$/i, "down") : "alt+down";
+function keyList(keys: readonly string[]): string {
+	return [...new Set(keys)].join("/");
+}
+
+function configuredKeys(
+	keybindings: KeybindingsManager | undefined,
+	action: Parameters<KeybindingsManager["getKeys"]>[0],
+	fallback: readonly string[],
+): string[] {
+	return keybindings?.getKeys(action) ?? [...fallback];
+}
+
+function matchesFixedKey(data: string, keys: readonly KeyId[]): boolean {
+	return keys.some((key) => matchesKey(data, key));
+}
+
+function packHintSegments(segments: readonly string[], width: number): string[] {
+	if (width <= 0) return [""];
+	const separator = " · ";
+	const lines: string[] = [];
+	let line = "";
+	for (const segment of segments) {
+		if (!line) {
+			line = truncateToWidth(segment, width, "");
+			continue;
+		}
+		const candidate = `${line}${separator}${segment}`;
+		if (visibleWidth(candidate) <= width) {
+			line = candidate;
+			continue;
+		}
+		lines.push(line);
+		line = truncateToWidth(segment, width, "");
+	}
+	if (line || lines.length === 0) lines.push(line);
+	return lines;
+}
+
+interface QueueControls {
+	followUp: string;
+	previous: string;
+	next: string;
+	toggleLane: string;
+	remove: string;
+	save: string;
+	cancel: string;
 }
 
 interface QueueModes {
@@ -90,12 +140,59 @@ interface TimelineItem extends QueuedMessage<ImageContent> {
 	command: QueuedCommand | undefined;
 }
 
+class QueueControlHintWidget implements Component {
+	private readonly controls: QueueControls;
+	private readonly editingLane: QueueLane | undefined;
+	private readonly idle: boolean;
+	private readonly queueLength: number;
+	private readonly theme: Theme;
+
+	constructor(options: {
+		controls: QueueControls;
+		editingLane: QueueLane | undefined;
+		idle: boolean;
+		queueLength: number;
+		theme: Theme;
+	}) {
+		this.controls = options.controls;
+		this.editingLane = options.editingLane;
+		this.idle = options.idle;
+		this.queueLength = options.queueLength;
+		this.theme = options.theme;
+	}
+
+	render(width: number): string[] {
+		let segments: string[];
+		if (this.editingLane) {
+			const destination = this.editingLane === "steer" ? "follow-up" : "steer";
+			segments = [
+				`${this.controls.previous} prev`,
+				`${this.controls.next} next`,
+				`${this.controls.toggleLane} ${laneLabel(this.editingLane)} → ${destination}`,
+				`${this.controls.remove} remove`,
+				`${this.controls.save} save`,
+				`${this.controls.cancel} cancel`,
+			];
+		} else {
+			const followUpAction = this.idle ? "send now (follow-up when busy)" : "queue follow-up";
+			segments = [
+				`${this.controls.followUp} ${followUpAction}`,
+				`${this.controls.previous} edit queued row${this.queueLength > 0 ? ` (${this.queueLength})` : ""}`,
+			];
+		}
+		return packHintSegments(segments, width).map((line) => this.theme.fg("dim", line));
+	}
+
+	invalidate(): void {}
+}
+
 class QueueTimelineWidget implements Component {
 	private readonly items: TimelineItem[];
 	private readonly editingId: string | undefined;
 	private readonly renderInlineEditor: InlineEditorRenderer | undefined;
 	private readonly paused: boolean;
 	private readonly modes: QueueModes;
+	private readonly controls: QueueControls;
 	private readonly theme: Theme;
 
 	constructor(options: {
@@ -104,6 +201,7 @@ class QueueTimelineWidget implements Component {
 		renderInlineEditor: InlineEditorRenderer | undefined;
 		paused: boolean;
 		modes: QueueModes;
+		controls: QueueControls;
 		theme: Theme;
 	}) {
 		this.items = options.items;
@@ -111,6 +209,7 @@ class QueueTimelineWidget implements Component {
 		this.renderInlineEditor = options.renderInlineEditor;
 		this.paused = options.paused;
 		this.modes = options.modes;
+		this.controls = options.controls;
 		this.theme = options.theme;
 	}
 
@@ -153,20 +252,16 @@ class QueueTimelineWidget implements Component {
 
 		for (const item of items) this.renderItem(lines, item, items, cellWidth, border);
 
-		const dequeue = keyText("app.message.dequeue");
-		const followUp = keyText("app.message.followUp");
-		const submit = keyText("tui.input.submit");
-		const interrupt = keyText("app.interrupt");
 		const selectedHere = items.some((item) => item.id === this.editingId);
 		const help = this.editingId
 			? selectedHere
-				? `${dequeue}/${nextRowKeyText()} move · ${REMOVE_ROW_KEY} remove · ${TOGGLE_LANE_KEY} lane · ${submit} save · ${interrupt} cancel`
-				: `${dequeue}/${nextRowKeyText()} move here · ${interrupt} cancel`
+				? `${this.controls.previous} prev · ${this.controls.next} next · ${this.controls.toggleLane} lane · ${this.controls.save} save · ${this.controls.cancel} cancel`
+				: `${this.controls.previous}/${this.controls.next} move here · ${this.controls.cancel} cancel`
 			: this.paused
-				? `${submit} resume · ${dequeue} edit · ${interrupt} keep paused`
+				? `${this.controls.save} resume · ${this.controls.previous} edit · ${this.controls.cancel} keep paused`
 				: lane === "steer"
-					? `${submit} steer/send next · ${dequeue} edit`
-					: `${followUp} add follow-up · ${submit} send next · ${dequeue} edit`;
+					? `${this.controls.save} steer/send next · ${this.controls.previous} edit`
+					: `${this.controls.followUp} add follow-up · ${this.controls.save} send next · ${this.controls.previous} edit`;
 		lines.push(`${border("│")} ${fitCell(this.theme.fg("dim", help), cellWidth)} ${border("│")}`);
 		lines.push(border(`└${"─".repeat(width - 2)}┘`));
 	}
@@ -216,8 +311,8 @@ class QueueTimelineWidget implements Component {
 			lines.push(`${border("│")} ${fitCell(`${prefix}${editorLine}`, cellWidth)} ${border("│")}`);
 		}
 		const notes: string[] = [];
-		if (item.removed) notes.push(`removed on save · ${REMOVE_ROW_KEY} undoes`);
-		else if (item.movedLane) notes.push(`moves here on save · ${TOGGLE_LANE_KEY} undoes`);
+		if (item.removed) notes.push(`removed on save · ${this.controls.remove} undoes`);
+		else if (item.movedLane) notes.push(`moves here on save · ${this.controls.toggleLane} undoes`);
 		if (item.command && !item.removed) notes.push(`command row · runs when idle`);
 		if (item.images.length > 0) {
 			notes.push(`${item.images.length} image${item.images.length === 1 ? "" : "s"} preserved`);
@@ -257,6 +352,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 	let renderingInline = false;
 	let paused = false;
 	let settingsManager: SettingsManager | undefined;
+	let activeKeybindings: KeybindingsManager | undefined;
 	let blockingActivity: "compact" | "auto-compact" | "reload" | "extension-command" | undefined;
 	let compactionFinishTimer: ReturnType<typeof setTimeout> | undefined;
 	let nativeCompactionInput: "none" | "pending" | "running" = "none";
@@ -277,6 +373,20 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		steer: settingsManager?.getSteeringMode() ?? "one-at-a-time",
 		followUp: settingsManager?.getFollowUpMode() ?? "one-at-a-time",
 	});
+
+	const queueControls = (): QueueControls => {
+		const followUpKeys = configuredKeys(activeKeybindings, "app.message.followUp", ["alt+enter"]);
+		const submitKeys = configuredKeys(activeKeybindings, "tui.input.submit", ["enter"]);
+		return {
+			followUp: keyList(followUpKeys) || "unbound",
+			previous: keyList(configuredKeys(activeKeybindings, "app.message.dequeue", ["alt+up"])) || "unbound",
+			next: keyList(NEXT_ROW_KEYS),
+			toggleLane: keyList(TOGGLE_LANE_KEYS),
+			remove: keyList(REMOVE_ROW_KEYS),
+			save: keyList(["enter", ...submitKeys, ...followUpKeys]),
+			cancel: keyList(configuredKeys(activeKeybindings, "app.interrupt", ["escape"])) || "unbound",
+		};
+	};
 
 	const pauseAfterPreparationFailure = (ctx: ExtensionContext, lane: QueueLane, error: unknown): void => {
 		paused = true;
@@ -340,7 +450,29 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 	const renderQueue = (ctx: ExtensionContext): void => {
 		activeContext = ctx;
 		if (queue.length === 0) paused = false;
-		if (ctx.mode !== "tui" || queue.length === 0) {
+		if (ctx.mode !== "tui") {
+			ctx.ui.setWidget(WIDGET_ID, undefined);
+			ctx.ui.setWidget(HINT_WIDGET_ID, undefined);
+			return;
+		}
+
+		const controls = queueControls();
+		const editingLane = editSession
+			? editSession.laneFor(editSession.selectedId) ?? queue.get(editSession.selectedId)?.lane
+			: undefined;
+		ctx.ui.setWidget(
+			HINT_WIDGET_ID,
+			(_tui, theme) => new QueueControlHintWidget({
+				controls,
+				editingLane,
+				idle: ctx.isIdle(),
+				queueLength: queue.length,
+				theme,
+			}),
+			{ placement: "belowEditor" },
+		);
+
+		if (queue.length === 0) {
 			ctx.ui.setWidget(WIDGET_ID, undefined);
 			return;
 		}
@@ -354,6 +486,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 				renderInlineEditor,
 				paused,
 				modes: queueModes(),
+				controls,
 				theme,
 			}),
 		);
@@ -648,6 +781,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		if (features.has(QUEUE_STEER_FEATURE)) return;
 
 		const factory = ((tui, theme, keybindings) => {
+			activeKeybindings = keybindings;
 			const editor = previousFactory?.(tui, theme, keybindings) ?? new CustomEditor(tui, theme, keybindings, { embedWorkingStatus: true });
 			installSubmitGuard(editor, ctx);
 			const handleInput = editor.handleInput.bind(editor);
@@ -680,16 +814,16 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 						selectQueueItem(ctx, "previous");
 						return;
 					}
-					if (matchesKey(data, NEXT_ROW_KEY)) {
+					if (matchesFixedKey(data, NEXT_ROW_KEYS)) {
 						selectQueueItem(ctx, "next");
 						return;
 					}
-					if (matchesKey(data, REMOVE_ROW_KEY)) {
+					if (matchesFixedKey(data, REMOVE_ROW_KEYS)) {
 						editSession.toggleRemoved(editSession.selectedId);
 						renderQueue(ctx);
 						return;
 					}
-					if (matchesKey(data, TOGGLE_LANE_KEY)) {
+					if (matchesFixedKey(data, TOGGLE_LANE_KEYS)) {
 						editSession.toggleLane(editSession.selectedId);
 						renderQueue(ctx);
 						return;
@@ -702,7 +836,10 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 						finishEditing(ctx, true);
 						return;
 					}
-					if (keybindings.matches(data, "tui.input.submit") && !isShowingAutocomplete()) {
+					if (
+						(matchesKey(data, "enter") || keybindings.matches(data, "tui.input.submit"))
+						&& !isShowingAutocomplete()
+					) {
 						finishEditing(ctx, true);
 						return;
 					}
@@ -841,6 +978,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		activeContext = ctx;
 		settingsManager = SettingsManager.create(ctx.cwd, undefined, { projectTrusted: ctx.isProjectTrusted() });
 		ctx.ui.setWidget(WIDGET_ID, undefined);
+		ctx.ui.setWidget(HINT_WIDGET_ID, undefined);
 		restoreReloadStash(event.reason, ctx);
 		installEditor(ctx);
 		scheduleEditorInstall(ctx);
@@ -968,6 +1106,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 				activeContext.ui.setEditorComponent(baseEditorFactory);
 			}
 			activeContext.ui.setWidget(WIDGET_ID, undefined);
+			activeContext.ui.setWidget(HINT_WIDGET_ID, undefined);
 		}
 		activeContext = undefined;
 		renderInlineEditor = undefined;
@@ -979,6 +1118,7 @@ export default function queueSteerExtension(pi: ExtensionAPI) {
 		compactionFinishTimer = undefined;
 		editSession = undefined;
 		settingsManager = undefined;
+		activeKeybindings = undefined;
 		paused = false;
 		blockingActivity = undefined;
 		nativeCompactionInput = "none";

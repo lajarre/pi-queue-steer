@@ -43,27 +43,42 @@ pi -e ./index.ts
 
 ## Controls
 
-The extension follows your configured Pi action bindings. These are the default keys on macOS terminals:
+For an Option-free route, add these bindings to Pi’s `<agent-dir>/keybindings.json` and run `/reload`:
+
+```json
+{
+  "$schema": "https://pi.dev/schemas/keybindings.schema.json",
+  "app.message.followUp": ["ctrl+q", "alt+enter"],
+  "app.message.dequeue": ["f6", "alt+up"]
+}
+```
+
+Pi configuration replaces an action’s defaults, so the arrays deliberately retain the existing `Alt` bindings. The extension matches the action IDs rather than terminal escape sequences. With that example active:
 
 | Context | Key | Action |
 |---|---|---|
 | Agent working | `Enter` | Add visible steering for Pi’s next safe turn boundary |
-| Agent working | `Option+Enter` | Add a visible follow-up for after the run |
-| Queue visible | `Option+Up` | Select the most recently queued row |
-| Editing a row | `Option+Up` | Keep the current draft and move to the previous visual row |
-| Editing a row | `Option+Down` | Keep the current draft and move to the next visual row |
+| Agent working | `Ctrl+Q` or `Option+Enter` | Add a visible follow-up for after the run |
+| Agent idle | `Ctrl+Q` or `Option+Enter` | Submit now, like regular `Enter`; there is no active run to follow up |
+| Queue visible | `F6` or `Option+Up` | Select the most recently queued row |
+| Editing a row | `F6` or `Option+Up` | Keep the current draft and move to the previous visual row |
+| Editing a row | `F8` or `Option+Down` | Keep the current draft and move to the next visual row |
 | Editing a row | Type normally | Edit directly inside the selected row |
 | Editing a row | `Option+X` | Mark the selected row for removal; save deletes it, a second press restores it |
-| Editing a row | `Option+T` | Move the selected row to the other lane when saved |
-| Editing a row | `Enter` or `Option+Enter` | Save all row edits without changing their lanes |
-| Editing a row | `Escape` | Cancel the session and roll back all unsaved row edits |
+| Editing a row | `F7` or `Option+T` | Move the selected row to the other lane when saved |
+| Editing a row | `Enter`, `Ctrl+Q` or `Option+Enter` | Save all row edits without changing any other row’s lane |
+| Editing a row | Configured `app.interrupt` (`Escape` by default) | Cancel the session and roll back all unsaved row edits |
 | Empty composer, follow-up queued | `Enter` | Promote the oldest follow-up to steering now |
 | Queue paused after an abort | `Enter` | Resume from the next steering row, or the next follow-up |
-| Agent working, queue visible | `Escape` | Abort the run and pause both visible lanes |
+| Agent working, queue visible | Configured `app.interrupt` | Abort the run and pause both visible lanes |
 
-`Option+Down`, `Option+X` and `Option+T` are the only new fixed shortcuts. The other controls use Pi’s configured action bindings. Terminals outside macOS may label `Option` as `Alt`.
+`F7` and `F8` are edit-only aliases; outside queue editing they are forwarded to the previously installed editor. `Option+Down`, `Option+X` and `Option+T` remain available. The extension does not claim `Ctrl+T` or `Ctrl+X`, which retain Pi’s thinking-toggle and message-copy behavior.
+
+A small additive widget below the editor always shows the effective follow-up and row-selection bindings. While editing it shows previous, next, the selected row’s exact lane direction, removal, save and configured cancel keys. It does not replace Pi’s footer or another extension’s footer.
 
 ## Delivery semantics
+
+A row is **queued** while it remains in a colored box: it is session-local, editable and absent from the transcript. A row is **delivered** after it leaves the box and Pi records it as a normal user message. Delivery is a handoff to Pi, not proof that a command or model run later succeeds.
 
 The extension keeps Pi’s 2 delivery classes:
 
@@ -86,7 +101,7 @@ On Pi 1.5.0 and later, text-only invocations found in the current extension-comm
 
 Text-only rows are command rows when they are `/compact`, `/compact <instructions>`, `/reload`, or an invocation from Pi's current registered extension-command list. Classification happens from the current session registry at render and dispatch time, so a command is never guessed from an earlier session. A row with image attachments remains a normal message even if its text matches a command, so attachments are never discarded. Command rows dispatch the Pi command instead of becoming an LLM message:
 
-- `Option+Enter` while the agent works queues the command in follow-up order instead of letting Pi execute it before the input event
+- the configured `app.message.followUp` key while the agent works (`Ctrl+Q` or `Option+Enter` in the example) queues the command in follow-up order instead of letting Pi execute it before the input event
 - busy `Enter` keeps steering intent for registered extension commands; idle `Enter` keeps Pi's normal command behavior
 - a command row dispatches only once the agent is idle; rows behind it wait — so `/compact` followed by `continue` compacts first and delivers `continue` after compaction completes
 - a registered command that starts no Pi turn releases the next row; a command that immediately starts a turn leaves later rows to normal Pi scheduling
@@ -95,20 +110,20 @@ Text-only rows are command rows when they are `/compact`, `/compact <instruction
 - `/reload` submitted while the agent works or tracked compaction runs stays queued instead of showing Pi’s built-in wait warning
 - `Enter` on `/compact` while the agent works uses Pi’s public compaction API and holds visible rows until compaction settles
 - ordinary messages submitted during compaction remain in Pi’s native queue and can run before extension-owned command rows after compaction finishes
-- `Option+Enter` on a command while the agent is idle executes it immediately instead of sending the text to the model
+- the same follow-up action on a command while the agent is idle follows Pi’s immediate command path instead of creating a still-editable queue row
 - command arguments are preserved exactly after command-name matching; no command text is shell-evaluated
 - command rows show a `⚙` marker and pause, resume and edit like any other row; editing a row into or out of command form just works
 
 ## Editing semantics
 
-- `Option+Up` starts at the row you queued most recently
-- `Option+Up` and `Option+Down` then move through the visible timeline
-- saving never changes a row’s lane implicitly; `Option+T` re-lanes the selected row explicitly, and it joins the tail of its new lane on save
+- `F6`/`Option+Up` starts at the row you queued most recently
+- `F6`/`Option+Up` and `F8`/`Option+Down` then move through the entire visible timeline in both directions
+- saving never changes a row’s lane implicitly; `F7`/`Option+T` re-lanes the selected row explicitly, and it joins the tail of its new lane on save
 - a re-laned row previews inside its destination box before the save commits it
-- `Option+X` marks the selected row for removal; save deletes it, and `Escape` or a second `Option+X` restores it
+- `Option+X` marks the selected row for removal; save deletes it, and the configured interrupt key or a second `Option+X` restores it
 - a selected row becomes the real editor without a nested composer frame
 - one editing session can hold drafts for several rows
-- `Escape` restores every row from the session snapshot, including removal marks and lane toggles
+- the configured interrupt key restores every row from the session snapshot, including removal marks and lane toggles
 - saving an empty text-only row removes it
 - image-only rows survive text clearing; `Option+X` removes them
 - an unrelated composer draft is stashed and restored when editing ends
@@ -152,7 +167,7 @@ pi -e ./index.ts
 
 The automated suite covers delivery, editing, command rows, resource expansion, recovery, images, editor composition, repeated reloads, real retry ordering, real manual compaction success/failure and real automatic overflow compaction. The tmux harness exercises the same paths through Pi's real TUI, including actual runtime reloads and native post-compaction input.
 
-The Pi package ranges are intentionally unpinned. The full suite and real-TUI harness are verified against the current resolved Pi release; see [the validation record](docs/validation.md) for exact commands and evidence.
+Development dependencies pin Pi 1.5.0 for reproducible checks. The full suite and real-TUI harness use that resolved host; see [the validation record](docs/validation.md) for exact commands and evidence.
 
 ## Security
 

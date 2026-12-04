@@ -144,6 +144,28 @@ test("lane toggles re-lane rows to the destination tail on commit only", () => {
 	assert.equal(queue.laneLength("followUp"), 0);
 });
 
+test("lane commits preserve row identity and append in both directions", () => {
+	const queue = new DeliveryQueue();
+	const demote = queue.enqueue("steer", "demote me");
+	const firstFollowUp = queue.enqueue("followUp", "follow-up one");
+	const promote = queue.enqueue("followUp", "promote me");
+
+	const demoteEdit = new QueueEditSession(demote, "");
+	assert.equal(demoteEdit.toggleLane(demote.id), "followUp");
+	assert.deepEqual(demoteEdit.commit(queue, demote.text), { updated: 1, removed: 0, moved: 1 });
+	assert.equal(queue.get(demote.id)?.id, demote.id);
+	assert.deepEqual(
+		queue.laneSnapshot("followUp").map((item) => [item.id, item.text]),
+		[[firstFollowUp.id, "follow-up one"], [promote.id, "promote me"], [demote.id, "demote me"]],
+	);
+
+	const promoteEdit = new QueueEditSession(promote, "");
+	assert.equal(promoteEdit.toggleLane(promote.id), "steer");
+	assert.deepEqual(promoteEdit.commit(queue, promote.text), { updated: 1, removed: 0, moved: 1 });
+	assert.equal(queue.get(promote.id)?.id, promote.id);
+	assert.deepEqual(queue.laneSnapshot("steer").map((item) => item.id), [promote.id]);
+});
+
 test("toggling a lane twice leaves the row untouched at commit", () => {
 	const queue = new DeliveryQueue();
 	const first = queue.enqueue("steer", "first");
@@ -159,6 +181,7 @@ test("toggling a lane twice leaves the row untouched at commit", () => {
 class MockEditor {
 	private text = "";
 	private autocompleteVisible = false;
+	readonly handledInputs: string[] = [];
 	onSubmit?: (text: string) => void;
 	onChange?: (text: string) => void;
 
@@ -179,7 +202,9 @@ class MockEditor {
 		this.onChange?.(text);
 	}
 
-	handleInput(_data: string): void {}
+	handleInput(data: string): void {
+		this.handledInputs.push(data);
+	}
 
 	render(width: number): string[] {
 		const border = "─".repeat(width);
@@ -229,16 +254,28 @@ function createHarness(options: {
 	let activeEditor = createDefaultEditor();
 	let currentFactory: MockEditorFactory = () => createDefaultEditor();
 	let editorInstallCount = 0;
-	let widget: unknown;
+	const widgets = new Map<string, { value: unknown; options: unknown }>();
+	const bindingKeys: Record<string, string[]> = {
+		"tui.input.submit": ["enter"],
+		"app.message.followUp": ["ctrl+q", "alt+enter"],
+		"app.message.dequeue": ["f6", "alt+up"],
+		"app.interrupt": ["escape"],
+	};
 
 	const keybindings = {
 		matches(data: string, action: string): boolean {
-			return (
-				(data === "enter" && action === "tui.input.submit") ||
-				(data === "alt-enter" && action === "app.message.followUp") ||
-				(data === "alt-up" && action === "app.message.dequeue") ||
-				(data === "escape" && action === "app.interrupt")
-			);
+			const inputs: Record<string, string[]> = {
+				enter: ["enter"],
+				"ctrl-q": ["ctrl+q"],
+				"alt-enter": ["alt+enter"],
+				f6: ["f6"],
+				"alt-up": ["alt+up"],
+				escape: ["escape"],
+			};
+			return (inputs[data] ?? []).some((key) => bindingKeys[action]?.includes(key));
+		},
+		getKeys(action: string): string[] {
+			return [...(bindingKeys[action] ?? [])];
 		},
 	};
 
@@ -251,8 +288,9 @@ function createHarness(options: {
 		},
 		getEditorText: () => activeEditor.getText(),
 		setEditorText: (text: string) => activeEditor.setText(text),
-		setWidget(_id: string, value: unknown) {
-			widget = value;
+		setWidget(id: string, value: unknown, widgetOptions?: unknown) {
+			if (value === undefined) widgets.delete(id);
+			else widgets.set(id, { value, options: widgetOptions });
 		},
 		notify(message: string, level: string) {
 			notifications.push({ message, level });
@@ -318,7 +356,13 @@ function createHarness(options: {
 			return activeEditor;
 		},
 		get widget() {
-			return widget;
+			return widgets.get("queue-steer.timeline")?.value;
+		},
+		get hintWidget() {
+			return widgets.get("queue-steer.controls")?.value;
+		},
+		get hintWidgetOptions() {
+			return widgets.get("queue-steer.controls")?.options;
 		},
 		get editorInstallCount() {
 			return editorInstallCount;
@@ -372,10 +416,18 @@ async function enqueue(
 	});
 }
 
-function renderWidget(harness: ReturnType<typeof createHarness>, width = 76): string {
-	const widgetFactory = harness.widget as (tui: unknown, theme: any) => { render(width: number): string[] };
-	const component = widgetFactory({}, { fg: (_color: string, text: string) => text });
+function renderComponent(componentFactory: unknown, width: number): string {
+	const factory = componentFactory as (tui: unknown, theme: any) => { render(width: number): string[] };
+	const component = factory({}, { fg: (_color: string, text: string) => text });
 	return component.render(width).join("\n");
+}
+
+function renderWidget(harness: ReturnType<typeof createHarness>, width = 76): string {
+	return renderComponent(harness.widget, width);
+}
+
+function renderHint(harness: ReturnType<typeof createHarness>, width = 76): string {
+	return renderComponent(harness.hintWidget, width);
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
@@ -451,6 +503,45 @@ test("uses compact queue chrome at narrow terminal widths", async () => {
 		JSON.stringify(narrow.map((line) => [visibleWidth(line), line])),
 	);
 	assert.deepEqual(component.render(20), ["queued S1 F1"]);
+});
+
+test("shows effective Option-free controls in an additive bottom hint", async () => {
+	const harness = createHarness();
+	await harness.emit("session_start");
+
+	assert.deepEqual(harness.hintWidgetOptions, { placement: "belowEditor" });
+	assert.match(renderHint(harness), /ctrl\+q\/alt\+enter queue follow-up/);
+	assert.match(renderHint(harness), /f6\/alt\+up edit queued row/);
+
+	harness.setIdle(true);
+	await harness.emit("agent_settled");
+	assert.match(renderHint(harness), /ctrl\+q\/alt\+enter send now \(follow-up when busy\)/);
+
+	harness.setIdle(false);
+	await enqueue(harness, "followUp", "hinted row");
+	harness.editor.handleInput("f6");
+	const ordinary = renderHint(harness, 76);
+	const split = renderHint(harness, 44);
+	for (const rendered of [ordinary, split]) {
+		assert.match(rendered, /f6\/alt\+up prev/);
+		assert.match(rendered, /f8\/alt\+down next/);
+		assert.match(rendered, /f7\/alt\+t follow-up → steer/);
+		assert.match(rendered, /enter\/ctrl\+q\/alt\+enter save/);
+		assert.match(rendered, /escape cancel/);
+	}
+	assert.ok(split.split("\n").every((line) => visibleWidth(line) <= 44));
+
+	harness.editor.handleInput("\x1b[18~");
+	assert.match(renderHint(harness, 44), /f7\/alt\+t steer → follow-up/);
+});
+
+test("forwards F7 and F8 outside queue editing", async () => {
+	const harness = createHarness();
+	await harness.emit("session_start");
+
+	harness.editor.handleInput("\x1b[18~");
+	harness.editor.handleInput("\x1b[19~");
+	assert.deepEqual(harness.editor.handledInputs, ["\x1b[18~", "\x1b[19~"]);
 });
 
 test("injects one owned steering row at Pi's native turn boundary", async () => {
@@ -771,6 +862,23 @@ test("Alt+Up and Alt+Down navigate spatially while retaining row drafts", async 
 	assert.equal(harness.editor.getText(), "later one edited");
 });
 
+test("F6 and F8 reach every visual row without Alt", async () => {
+	const harness = createHarness();
+	await harness.emit("session_start");
+	await enqueue(harness, "steer", "steer one");
+	await enqueue(harness, "steer", "steer two");
+	await enqueue(harness, "followUp", "later one");
+
+	harness.editor.handleInput("f6");
+	assert.equal(harness.editor.getText(), "later one");
+	harness.editor.handleInput("f6");
+	assert.equal(harness.editor.getText(), "steer two");
+	harness.editor.handleInput("\x1b[19~");
+	assert.equal(harness.editor.getText(), "later one");
+	harness.editor.handleInput("\x1b[19~");
+	assert.equal(harness.editor.getText(), "steer one");
+});
+
 test("queue editing stashes and restores an unrelated composer draft", async () => {
 	const harness = createHarness();
 	await harness.emit("session_start");
@@ -945,6 +1053,20 @@ test("Alt+T previews a follow-up in the steering box and re-lanes on save", asyn
 		["steer one", { deliverAs: "steer" }],
 		["promote me", { deliverAs: "steer" }],
 	]);
+});
+
+test("F7 demotes steering to follow-up and commits at follow-up timing", async () => {
+	const harness = createHarness();
+	await harness.emit("session_start");
+	await enqueue(harness, "steer", "demote me");
+
+	harness.editor.handleInput("f6");
+	harness.editor.handleInput("\x1b[18~");
+	harness.editor.handleInput("enter");
+	await harness.emit("turn_end", { message: { role: "assistant", stopReason: "toolUse" } });
+	assert.equal(harness.sent.length, 0);
+	await harness.emit("agent_end");
+	assert.deepEqual(harness.sent[0], { content: "demote me", options: { deliverAs: "followUp" } });
 });
 
 test("Escape rolls back a lane toggle with the rest of the session", async () => {
